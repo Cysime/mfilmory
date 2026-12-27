@@ -75,7 +75,7 @@ pnpm install          # 会自动 seed config.json / builder.config.ts（见 scr
 
 | 文件 | 作用 | 是否入库 |
 | --- | --- | --- |
-| `config.json` | 展示配置：站名、描述、作者、主题色、地图 | 否（`config.example.json` 是模板） |
+| `config.json` | 展示配置：站名、描述、作者、主题色、地图 | 本 fork 已跟踪（`config.example.json` 是模板） |
 | `builder.config.ts` | 照片来源：S3 / R2 / 本地目录、并发、插件 | 否（`builder.config.default.ts` 是模板） |
 | `.env` | 凭据：`S3_*`、`GIT_TOKEN`、`MAPBOX_TOKEN` | 否 |
 
@@ -108,9 +108,10 @@ pnpm build            # 把 manifest 外置成 photos-manifest.<hash>.json，产
 | 路径 | 作用 |
 | --- | --- |
 | `apps/web/src/data/photos-manifest.json` | 照片清单源文件，由 `build:manifest` 产出；构建时会被读出、裁掉只对构建期有意义的字段（`digest` / `ogImageUrl`）后外置成 `photos-manifest.<hash>.json` |
-| `apps/web/public/thumbnails/` | 缩略图本地缓存：builder 靠它判断「这照片处理过、可跳过」 |
+| `apps/web/public/thumbnails/` 和 `apps/web/public/previews/` | 网格缩略图和阅览器预览图 |
+| `apps/web/src/data/.cache/media-format-version` 和 `asset-signatures.json` | 全局媒体格式版本和逐图编码参数签名 |
 
-两者都在 `.gitignore` 里（体积大 / 因站点而异），所以**全新克隆后第一次 `pnpm build` 会把存储里的照片全部处理一遍**（并重新上传缩略图 / OG 图到存储）。日常增量构建只需要保留这两个缓存即可。
+这些文件都在 `.gitignore` 里。普通 `pnpm build` 在干净的工作目录里会全量处理照片，之后复用本地缓存。Cloudflare Workers 构建请用下方的独立 R2 缓存入口。
 
 ### 网络重试、并发池与失败恢复
 
@@ -198,11 +199,12 @@ pnpm lint            # eslint --fix
 
 `apps/web/dist` 是**纯静态**目录（`index.html` + assets + manifest），可直接：
 
-- Cloudflare Pages：见下面的专用小节（项目 `mgt-afilmory`，`gallery.mgt.moe`）
+- Cloudflare Workers Static Assets（本 fork，根目录 `wrangler.jsonc`）
+- Cloudflare Pages（保留的上游部署方式）
 - Vercel：`apps/web/vercel.json`
 - 任意静态服务器 / 对象存储 + CDN
 
-照片本体与缩略图由 `builder.config.ts` 指向的存储/CDN 提供，构建产物里只有 manifest 与前端资源。
+原图由 `builder.config.ts` 指向的存储/CDN 提供。Workers 构建会把缩略图和预览图随前端静态文件一起发布。
 
 照片 manifest 默认**外置**成内容 hash 命名的 `photos-manifest.<hash>.json`（HTML 里只有一条
 `preload` + `window.__MANIFEST__`/`window.__MANIFEST_URL__`），这样 HTML 只有几 KB 且能被边缘缓存；
@@ -217,9 +219,26 @@ pnpm lint            # eslint --fix
   s-maxage 隐含 proxy-revalidate），且 `max-age=0` + SWR 允许浏览器 24h 内先渲染旧 HTML——
   旧 HTML 引用的 hashed chunk 在新部署后可能已不存在，会白屏。
 
-#### Cloudflare Pages
+#### Cloudflare Workers 与独立 R2 构建缓存
 
-现网项目是 **`mgt-afilmory`**（`mgt-afilmory.pages.dev` + `gallery.mgt.moe`），历史部署全部是 **CLI 部署**、生产分支 `main`。
+Workers Builds 使用仓库根目录，Node 24 和项目指定的 pnpm。安装依赖后运行以下命令。
+
+| 设置 | 值 |
+| --- | --- |
+| Build command | `node --import tsx scripts/cloudflare-build.ts` |
+| Deploy command | `npx wrangler deploy`（固定版本可用 `npx wrangler@4.177.0 deploy`） |
+
+根目录 `wrangler.jsonc` 将 `apps/web/dist` 发布到 `mfilmory`。构建命令已执行照片处理和 Vite 构建，无需再运行 `pnpm build`。
+
+- 在 Workers **构建环境**设置与本地 `.env` 一致的 `S3_ENDPOINT`（R2 账户端点，不带桶名）、`S3_REGION=auto`、`S3_BUCKET_NAME`（仍填原图桶）、`S3_CUSTOM_DOMAIN` 及使用中的 `S3_PREFIX`、`S3_EXCLUDE_REGEX`。将 `S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY` 设为构建密钥，复用一组能列出和读取原图、读写缓存桶的凭据。无需运行时绑定或 GitHub 令牌。
+- 在 Workers 构建变量和本地 `.env` 中设置 `S3_CACHE_BUCKET_NAME`，填写独立的私有 R2 缓存桶名。该变量没有默认值，仅此构建入口必填。留空或与 `S3_BUCKET_NAME` 相同时，脚本会在访问 R2 前停止。
+- 脚本使用 Builder 的 S3 客户端。每次在独立临时目录中恢复缓存并扫描原图桶，跳过未变照片。它禁用 GitHub 同步及缩略图、OG 图上传插件。原图只按需从源桶读取，不重复存入缓存桶。Vite 构建期间临时使用 `apps/web` 下的清单和图片目录，结束后还原，请勿在同一工作目录并行运行其他构建或开发服务器。
+- `${S3_CACHE_BUCKET_NAME}/mfilmory/v1/<来源标识>/` 下用内容摘要命名 AVIF 对象。`index.json` 包含完整照片清单、编码签名、格式版本和图片索引。首次运行会填充缓存，之后仅上传变化的内容。两种图片任一缺失或校验失败时重建该照片。构建成功、图片全部写入后才更新索引。失败时保留旧索引。旧版图片对象不会自动删除。
+- 通过日志中的「实际需要处理」和「上传 … 份图片缓存」检查命中情况。离线测试用 `node --import tsx --test scripts/check-cloudflare-build.ts`。
+
+#### Cloudflare Pages（上游脚本）
+
+上游 Pages 脚本默认项目为 **`mgt-afilmory`**（`mgt-afilmory.pages.dev` + `gallery.mgt.moe`），生产分支 `main`。这些命令仅用于 Pages。
 
 仓库里封好了 `scripts/deploy.mjs`，把「构建 → 校验产物 → 处理脏工作区 → 用固定 project / branch 部署」收敛成一条命令：
 

@@ -15,6 +15,7 @@
 pnpm install              # preinstall 会 seed config.json / builder.config.ts
 pnpm dev                  # SPA 开发服务器 :1924（先跑 build:manifest precheck）
 pnpm build                # 生产构建 → apps/web/dist（纯静态）
+node --import tsx scripts/cloudflare-build.ts  # Workers 构建，复用独立 R2 缓存
 pnpm build:manifest       # 照片流水线：存储同步 → EXIF/缩略图/blurhash → photos-manifest.json
 pnpm build:manifest -- --force   # 全量重建照片与 manifest
 pnpm build:demo           # 无 S3 的 demo 数据 + 构建
@@ -51,7 +52,8 @@ apps/web (Vite + React 19 SSG SPA) ←────┘
 - `apps/web/plugins/vite/*` — SPA 的 Vite 插件：`manifest-inject`（外置 manifest + 首屏图片 preload/preconnect）、`inline-main-css`、`ssg-prerender`（从 `generated-routes.ts` 派生预渲染 `/`、`/map` 及全部 `/photos/<id>.html`，校验路由全覆盖）、`site-config-inject`、`photos-static`、`og-image-plugin`（构建期 OG + favicon）、`feed-sitemap`、`locales-json`（点号 key 展开）、`i18n-hmr`、`deps`（分包）、`ast`（`tw` 宏）。
 - `packages/builder/src/plugins/*` — 流水线插件：`storage/{local,s3,b2,github,eagle}`、`thumbnail-storage`、`geocoding`、`github-repo-sync`、`og-image-storage`。
 - **Cloudflare 分享图** = `packages/builder` 的 `og-image-storage` 插件。卡片图就是照片本身（按原图比例、横边上限 1200 的 WebP，不裁切、不画底色/站名/标题），构建期上传到 `.afilmory/og-images/<id>.webp`；每张 `/photos/:id` 的 `og:image` / `og:title` / `og:description` / `<title>` / `meta[name=description]` 由 `apps/web/plugins/vite/ssg-prerender.ts` 直接写进静态 `photos/<id>.html`。**站点没有 Cloudflare Pages Functions**：没有 `functions/`、没有 `_routes.json`、没有中间件；分享弹窗的预览/下载直接用运行时 manifest 里的 `previewUrl`（不再有 `/og/:id` 跳转）。
-- **部署 = Cloudflare Pages 项目 `mgt-afilmory`（生产分支 `main`）**，用仓库里的脚本，别手搓：`pnpm deploy:cloudflare`（构建 + 部署）/ `pnpm deploy:preview`（预览）/ `node scripts/deploy.mjs --skip-build --dry-run`（调试）。站点是纯静态产物（没有 `functions/`、没有 `_routes.json`），脚本负责构建、校验 `dist/index.html`、脏工作区加 `--commit-dirty=true`，并在仓库根执行 `wrangler pages deploy apps/web/dist`。`apps/web/wrangler.jsonc` 只在 `apps/web` 里部署时生效，别用。
+- **部署到 Cloudflare Workers Static Assets 项目 `mfilmory`**。在根目录运行 `node --import tsx scripts/cloudflare-build.ts`，部署命令为 `npx wrangler deploy`，使用根目录 `wrangler.jsonc`。脚本通过 Builder 的 S3 客户端复用原图桶凭据，读写构建变量 `S3_CACHE_BUCKET_NAME` 指定的独立私有 R2 桶（必填，无默认值），只读 `S3_BUCKET_NAME` 指定的原图桶。禁用 GitHub 同步和媒体上传插件，缩略图和预览图随 `apps/web/dist` 发布。普通 `pnpm build` 仍走本地缓存。不要同时在一个工作区运行两个构建。缓存测试用 `node --import tsx --test scripts/check-cloudflare-build.ts`。
+- **保留的上游 Pages 部署**。`pnpm deploy:cloudflare`、`pnpm deploy:preview`、`scripts/deploy.mjs` 和 `apps/web/wrangler.jsonc` 只用于 Pages，不能用于上述 Workers 项目。
 - `plugins/eslint/*` — 本地 ESLint 插件（i18n JSON、no-debug、package.json、递归排序）。
 
 ## 本 fork 相对上游的改动（改代码时注意别改回去）
