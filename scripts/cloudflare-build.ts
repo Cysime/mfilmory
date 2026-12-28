@@ -13,6 +13,7 @@ import { z } from 'zod'
 import type { S3Config } from '../packages/builder/src/storage/interfaces.js'
 import { resolveRetryOptions, StorageHttpError, withRetry } from '../packages/builder/src/storage/providers/retry.js'
 import { S3ProviderClient } from '../packages/builder/src/storage/providers/s3-client.js'
+import { writeWebpFeed } from './feed-webp.js'
 import { prepareStaticPages } from './first-paint.js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -249,7 +250,9 @@ async function buildWeb(dir: string, store: Store) {
       env: { ...process.env, MFILMORY_WORKDIR: web, VITE_MFILMORY_WEBP: '1' },
       stdio: 'inherit',
     })
-    await prepareStaticPages(path.join(web, 'dist'))
+    const dist = path.join(web, 'dist')
+    await prepareStaticPages(dist)
+    await writeWebpFeed(dist)
   }
   finally {
     for (const restore of undo) {

@@ -65,6 +65,7 @@ apps/web (Vite + React 19 SSG SPA) ←────┘
   普通 `pnpm build` 仍走本地缓存。
   不要同时在一个工作区运行两个构建。
   缓存测试用 `node --import tsx --test scripts/check-cloudflare-build.ts`。
+- **可选 WebP RSS**。保留上游 `feed-sitemap.ts` 和 `packages/utils/src/rss.ts` 生成的 `feed.xml`。仅在 Workers 的 Vite 构建完成后调用 `scripts/feed-webp.ts` 生成独立 `feed-webp.xml`，复用本地 WebP 缩略图。只提供直接 URL，不增设站内入口、自动发现标签、UA 分流或运行时路由。
 - **保留的上游 Pages 部署**。`pnpm deploy:cloudflare`、`pnpm deploy:preview`、`scripts/deploy.mjs` 和 `apps/web/wrangler.jsonc` 只用于 Pages，不能用于上述 Workers 项目。
 - `plugins/eslint/*` — 本地 ESLint 插件（i18n JSON、no-debug、package.json、递归排序）。
 
@@ -167,6 +168,8 @@ git grep -n "<pattern>" -- ':!node_modules' ':!apps/web/dist'
 | `apps/web/src/main.tsx`、PhotoLoader、SSG 或预加载 | 保留 Workers 构建后处理 `scripts/first-paint.ts`。ArkWeb 直接选 WebP，其余浏览器先用内嵌图片检测。预加载、预渲染图片和清单共享选择结果，再调用 `photoLoader.init` 和 `hydrateRoot`。若上游新增 `srcset`、`picture` 或其他图片来源，检查是否绕过了地址替换。普通构建不应请求未生成的 WebP。 |
 
 若上游改动 `manifest-inject.ts`、`ssg-prerender.ts` 或新增静态路由，复核 `prepareStaticPages` 对首页、地图页和照片页的覆盖。检查实际产物中的图片预加载链接和 `img` 标签，确保浏览器在格式确定前不会从 `href` 或 `src` 发起相册 AVIF 请求。保留 `noscript` 的 WebP 和原始分享元数据。
+
+若上游修改 RSS 模板、频道地址或缩略图 URL，检查 `scripts/feed-webp.ts` 的匹配规则。对照两份 XML，除本站缩略图 `enclosure` 的 URL 扩展名和 MIME 类型外，其他内容应一致。确认所有 WebP 引用在 `dist/thumbnails/` 中存在，原订阅按钮仍指向 `/feed.xml`。
 
 合并后的验证顺序如下。
 

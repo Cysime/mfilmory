@@ -267,6 +267,14 @@ node --import tsx scripts/cloudflare-build.ts --warm-webp
 单个 WebP 缺失或校验失败时，只需从对应 AVIF 重建。
 若 AVIF 缓存尚未建立或已损坏，先运行完整的 Workers 构建命令。
 
+##### 个人主页使用的 WebP RSS
+
+默认订阅地址仍为 `/feed.xml`，由上游生成。个人主页如需 WebP 缩略图，可直接读取 `https://gallery.yukiakari.net/feed-webp.xml`。此地址公开可访问，站内不展示额外订阅入口，也不按 User-Agent 切换内容。
+
+仅 Workers 完整构建会额外生成 `apps/web/dist/feed-webp.xml`。脚本复用已有的 WebP 缩略图，只替换本地缩略图 `<enclosure>` 的扩展名和 MIME 类型，保留原有 GUID、照片链接、描述、EXIF、日期和排序。无需新增变量、R2 缓存或运行时 Worker。普通 `pnpm build` 和 `--warm-webp` 不生成此文件。
+
+跨域读取时可由主页在构建阶段或服务端获取 XML。浏览器端跨域 `fetch` 需要相应的 CORS 响应头，本功能不改变站点跨域设置。
+
 ##### 日常更新与验证
 
 1. 上传或删除原图后，在 Cloudflare 后台手动触发 `mfilmory` 的新构建。

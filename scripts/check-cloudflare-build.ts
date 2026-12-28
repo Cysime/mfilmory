@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { TestContext } from 'node:test'
@@ -11,6 +11,7 @@ import sharp from 'sharp'
 
 import { applyWebp } from '../apps/web/src/lib/image-format.js'
 import { buildWithCache, prepareWebp, resolveCacheBucket } from './cloudflare-build.js'
+import { writeWebpFeed } from './feed-webp.js'
 import { prepareFirstPaint } from './first-paint.js'
 
 test('the cache bucket must be supplied separately from the source bucket', () => {
@@ -205,4 +206,41 @@ test('first paint chooses one format before activating both preload and SSG imag
     assert.equal(probes, userAgent.includes('ArkWeb/') ? 0 : 1)
     assert.deepEqual(requests, ['href', 'src'].map(attr => `${attr}=/thumbnails/photo.${expected}?v=1`))
   }
+})
+
+test('optional WebP RSS only changes local thumbnail enclosures and preserves the default feed', async (t) => {
+  const dist = await mkdtemp(path.join(tmpdir(), 'webp-rss-'))
+  t.after(() => rm(dist, { recursive: true, force: true }))
+  const thumbs = path.join(dist, 'thumbnails')
+  await mkdir(thumbs)
+  const base = 'https://gallery.example/photos'
+  const local = `<enclosure url="${base}/thumbnails/相册%201&amp;2.avif?v=1" type="image/avif" length="0" />`
+  const other = local.replace('gallery.example', 'other.example')
+  const feed = (enclosure: string) => `<rss><channel><link>${base}/</link>
+    <item><guid>photo.avif</guid><description><![CDATA[${local}]]></description>
+    <!-- ${local} -->${enclosure}</item>
+    <item>${other}</item><item>${local.replace('/thumbnails/', '/originals/')}</item>
+    <item><enclosure url="${base}/thumbnails/test.jpg" type="image/jpeg" length="0" /></item>
+    </channel></rss>`
+  const original = path.join(dist, 'feed.xml')
+  const alternate = path.join(dist, 'feed-webp.xml')
+  await writeFile(original, feed(local))
+  await assert.rejects(writeWebpFeed(dist), /缺少 WebP 缩略图/)
+  assert.deepEqual(await readdir(dist), ['feed.xml', 'thumbnails'])
+  await writeFile(path.join(thumbs, '相册 1&2.webp'), 'webp')
+  await writeWebpFeed(dist)
+  assert.equal(await readFile(original, 'utf8'), feed(local))
+  assert.equal(await readFile(alternate, 'utf8'), feed(local.replaceAll('avif', 'webp')))
+})
+
+test('WebP RSS rejects a missing channel URL or inconsistent AVIF MIME type', async (t) => {
+  const dist = await mkdtemp(path.join(tmpdir(), 'webp-rss-'))
+  t.after(() => rm(dist, { recursive: true, force: true }))
+  const original = path.join(dist, 'feed.xml')
+  await writeFile(original, '<rss><channel><item><link>https://example.com/p</link></item></channel></rss>')
+  await assert.rejects(writeWebpFeed(dist), /缺少频道地址/)
+  await mkdir(path.join(dist, 'thumbnails'))
+  await writeFile(path.join(dist, 'thumbnails/a.webp'), 'webp')
+  await writeFile(original, '<rss><channel><link>https://example.com</link><item><enclosure type="image/jpeg" url="https://example.com/thumbnails/a.avif" /></item></channel></rss>')
+  await assert.rejects(writeWebpFeed(dist), /MIME/)
 })
