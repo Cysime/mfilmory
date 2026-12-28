@@ -1,13 +1,11 @@
-// An 8×8 opaque AVIF encoded with the same 10-bit 4:4:4 settings as the gallery.
-const probe = 'data:image/avif;base64,AAAAHGZ0eXBhdmlmAAAAAG1pZjFhdmlmbWlhZgAAANZtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAAA+gABAAAAAAAAACUAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABhdjAxAAAAAA5waXRtAAAAAAABAAAAVmlwcnAAAAA4aXBjbwAAAAxhdjFDgSBCAAAAABRpc3BlAAAAAAAAAAgAAAAIAAAAEHBpeGkAAAAAAwoKCgAAABZpcG1hAAAAAAAAAAEAAQOBAgMAAAAtbWRhdBIACgg4CL9rAQ0GkDIXGUJjBMAANAAAkD+bDGFLLJbWEFSx+uA='
+declare global {
+  interface Window {
+    __MFILMORY_WEBP__?: Promise<boolean>
+  }
+}
 
 export function needsWebp() {
-  return new Promise<boolean>((resolve) => {
-    const image = new Image()
-    image.onload = () => resolve(false)
-    image.onerror = () => resolve(true)
-    image.src = probe
-  })
+  return window.__MFILMORY_WEBP__ ?? false
 }
 
 function webpUrl(url: string) {

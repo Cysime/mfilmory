@@ -60,7 +60,7 @@ apps/web (Vite + React 19 SSG SPA) ←────┘
 - **部署到 Cloudflare Workers Static Assets 项目 `mfilmory`**。
   在根目录运行 `node --import tsx scripts/cloudflare-build.ts`，部署命令为 `npx wrangler deploy`，使用根目录 `wrangler.jsonc`。
   脚本通过 Builder 的 S3 客户端复用原图桶凭据，读写构建变量 `S3_CACHE_BUCKET_NAME` 指定的独立私有 R2 桶（必填，无默认值），只读 `S3_BUCKET_NAME` 指定的原图桶。
-  禁用 GitHub 同步和媒体上传插件，AVIF 和 WebP 缩略图、预览图随 `apps/web/dist` 发布，浏览器在水合前检测解码能力。
+  禁用 GitHub 同步和媒体上传插件，AVIF 和 WebP 缩略图、预览图随 `apps/web/dist` 发布，浏览器在请求首屏相册图片前选择格式。
   WebP 单独缓存于 `webp-v1/`，用 `node --import tsx scripts/cloudflare-build.ts --warm-webp` 从现有 AVIF 缓存预热。
   普通 `pnpm build` 仍走本地缓存。
   不要同时在一个工作区运行两个构建。
@@ -163,8 +163,10 @@ git grep -n "<pattern>" -- ':!node_modules' ':!apps/web/dist'
 | 部署脚本、Wrangler、站点配置                       | 保留根目录 `wrangler.jsonc`、`config.json` 的本站设置和 `scripts/cloudflare-build.ts` 入口。不要用 Pages 的部署命令覆盖 Workers 配置。                                                                         |
 | `env.ts`、`.env.template`、Builder 存储和插件      | 保留 `S3_CACHE_BUCKET_NAME` 必填且与原图桶不同的校验。复核插件名，确保 Workers 仍禁用 GitHub 同步、缩略图和 OG 图上传。Builder 初始化前设置临时工作目录和 `MFILMORY_NO_ORIGINAL_CACHE`。                       |
 | Builder 文件名、清单、签名或增量判断               | 对照 `buildWithCache` 的恢复路径和索引字段。缩略图与预览图必须成对校验，避免缺预览图时仍跳过照片。不要无故修改来源标识或 `mfilmory/v1/`，否则旧缓存无法命中。                                                  |
-| 图片编码、尺寸或 URL                               | 核对 `prepareWebp` 与 `apps/web/src/lib/image-format.ts` 的目录、扩展名和探测样本。AVIF 内容变化会自动触发新转码。仅改变 WebP 编码策略时，单独升级 `webpPrefix`，保留 AVIF 缓存，并同步文档和测试。            |
-| `apps/web/src/main.tsx`、PhotoLoader、SSG 或预加载 | 保留解码检测与清单并行加载。回退时先同步修改清单和首屏 DOM，再调用 `photoLoader.init` 和 `hydrateRoot`。若上游新增 `srcset`、`picture` 或其他图片来源，检查是否绕过了地址替换。普通构建不应请求未生成的 WebP。 |
+| 图片编码、尺寸或 URL                               | 核对 `prepareWebp`、`scripts/first-paint.ts` 和 `apps/web/src/lib/image-format.ts` 的路径匹配规则，确保内嵌探测样本与 AVIF 编码一致。AVIF 内容变化会自动触发新转码。仅改变 WebP 编码策略时，单独升级 `webpPrefix`，保留 AVIF 缓存，并同步文档和测试。            |
+| `apps/web/src/main.tsx`、PhotoLoader、SSG 或预加载 | 保留 Workers 构建后处理 `scripts/first-paint.ts`。ArkWeb 直接选 WebP，其余浏览器先用内嵌图片检测。预加载、预渲染图片和清单共享选择结果，再调用 `photoLoader.init` 和 `hydrateRoot`。若上游新增 `srcset`、`picture` 或其他图片来源，检查是否绕过了地址替换。普通构建不应请求未生成的 WebP。 |
+
+若上游改动 `manifest-inject.ts`、`ssg-prerender.ts` 或新增静态路由，复核 `prepareStaticPages` 对首页、地图页和照片页的覆盖。检查实际产物中的图片预加载链接和 `img` 标签，确保浏览器在格式确定前不会从 `href` 或 `src` 发起相册 AVIF 请求。保留 `noscript` 的 WebP 和原始分享元数据。
 
 合并后的验证顺序如下。
 
@@ -173,7 +175,7 @@ git grep -n "<pattern>" -- ':!node_modules' ':!apps/web/dist'
    此步骤会读写缓存桶，不会部署。
    确认 `apps/web/dist/{thumbnails,previews}` 中每个 AVIF 都有对应 WebP。
    数据与参数不变时，第二次构建应处理 0 张照片、上传 0 份 AVIF 和 WebP。
-3. 分别验证 AVIF 正常与解码失败两种情况。
+3. 分别验证 AVIF 正常、解码失败和 ArkWeb UA 三种情况。后两者从首个请求起就应使用 WebP，ArkWeb 还应跳过内嵌探测。
    检查首页、点击看大图、直接刷新 `/photos/<id>` 和相邻照片预加载，确认图片可见、原图 URL 未改写、控制台无水合错误。
 4. 构建后运行 `pnpm type-check`，提交前运行 `pnpm lint` 并复查差异。
    不要提交凭据、图片缓存、清单或 `dist`。

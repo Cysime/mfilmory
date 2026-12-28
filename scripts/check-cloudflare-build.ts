@@ -5,11 +5,13 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
 
 import sharp from 'sharp'
 
 import { applyWebp } from '../apps/web/src/lib/image-format.js'
 import { buildWithCache, prepareWebp, resolveCacheBucket } from './cloudflare-build.js'
+import { prepareFirstPaint } from './first-paint.js'
 
 test('the cache bucket must be supplied separately from the source bucket', () => {
   for (const value of [undefined, '', '   ', 'originals', ' originals ', 'originals/cache']) {
@@ -155,4 +157,52 @@ test('WebP selection updates local SSG images and manifest without rewriting ori
   assert.equal(src, '/thumbnails/1.webp?v=1')
   assert.deepEqual(photos[0], { thumbnailUrl: src, previewUrl: '/previews/1.webp', originalUrl: '/photos/1.avif' })
   assert.equal(photos[1]?.thumbnailUrl, 'https://other.example/thumbnails/2.avif')
+})
+
+test('first paint chooses one format before activating both preload and SSG image', async () => {
+  const url = '/thumbnails/photo.avif?v=1'
+  const html = prepareFirstPaint(`<html><head><link rel="preload" as="image" href="${url}"></head><body><img src="${url}"><img src="/avatar.webp"></body></html>`)
+  assert.ok(!html.includes(`src="${url}"`) && !html.includes(`href="${url}"`))
+  assert.ok(html.includes('<img src="/avatar.webp">'))
+  assert.ok(html.includes('<noscript data-gallery-static><img src="/thumbnails/photo.webp?v=1">'))
+  for (const [userAgent, canDecode, expected] of [
+    ['Chrome/144 ArkWeb/7.0.0.117 Mobile', true, 'webp'],
+    ['Chrome/144', true, 'avif'],
+    ['Unknown', false, 'webp'],
+  ] as const) {
+    const requests: string[] = []
+    let probes = 0
+    const context = {
+      window: {} as { __MFILMORY_WEBP__: Promise<boolean> },
+      navigator: { userAgent },
+      Image: class {
+        onload!: () => void
+        onerror!: () => void
+        private url = ''
+        get src() {
+          return this.url
+        }
+
+        set src(value: string) {
+          this.url = value
+          assert.ok(value.startsWith('data:image/avif'))
+          probes++
+          queueMicrotask(() => canDecode ? this.onload() : this.onerror())
+        }
+      },
+      document: {
+        querySelectorAll: () => [{
+          getAttribute: () => url,
+          setAttribute: (attr: string, value: string) => requests.push(`${attr}=${value}`),
+          removeAttribute: () => {},
+        }],
+      },
+    }
+    for (const [, js] of html.matchAll(/<script>(.*?)<\/script>/gs)) {
+      runInNewContext(js!, context)
+    }
+    assert.equal(await context.window.__MFILMORY_WEBP__, expected === 'webp')
+    assert.equal(probes, userAgent.includes('ArkWeb/') ? 0 : 1)
+    assert.deepEqual(requests, ['href', 'src'].map(attr => `${attr}=/thumbnails/photo.${expected}?v=1`))
+  }
 })

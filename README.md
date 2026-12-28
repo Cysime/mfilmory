@@ -146,7 +146,7 @@ pnpm build            # 把 manifest 外置成 photos-manifest.<hash>.json，产
 - **色度子采样不要动**：sharp 的 AVIF 默认是 **4:4:4**（不是 4:2:0）。显式设 `4:2:0` 在同 q 下确实少 4~6%，但按同画质对齐后反而**更费**（占位图 +1.9%），所以维持默认。
 - **浏览器兼容性**。
   在 HarmonyOS 7 的 ArkWeb 7.0.0.117 上，实测 8 位和 10 位 AVIF 的 4:2:0、4:4:4 样本均无法显示，WebP 和 JPEG 正常。
-  Workers 构建按实际解码结果选图，不依赖系统名称或浏览器版本。
+  Workers 构建对标识为 ArkWeb 的浏览器直接使用 WebP，其他浏览器按实际解码能力选图。
 - 缩略图文件名/扩展名统一由 `packages/builder/src/image/thumbnail.ts` 的 `getThumbnailFilename()` 提供，不要再硬编码 `.jpg`（上游 #259 就是这么坏的）。
 - **换参数（含位深/质量/尺寸）**：`image/media-format.ts` 的 `MEDIA_FORMAT_VERSION` 由 `THUMBNAIL_*` / `PREVIEW_*` 拼成，构建成功后会写到 `apps/web/src/data/.cache/media-format-version`。标记失配时入口门禁会把全部照片重新排队，所以改参数不需要再额外加 `--force-*`（这是 10-bit 这次补上的漏洞：在此之前只看「文件在不在」，换参数会静默复用旧产物）。`--force-thumbnails` 依然可用于强制刷一遍；**别用 `--force-manifest` 刷参数**——它只让照片进队列，缩略图仍会在 `data-processors` 的快路径被判为可复用，结果是占位图换了、缩略图没换的混合状态。
 - `--dry-run` 不落盘，也不再写产物签名；否则下次构建会以为磁盘上已经是新参数的产物而永久跳过。
@@ -250,9 +250,9 @@ Workers Builds 使用仓库根目录，Node 24 和项目指定的 pnpm。安装�
 ##### WebP 兼容与缓存预热
 
 构建脚本自动向 Vite 传入 `VITE_MFILMORY_WEBP=1`，无需在后台或 `.env` 增加变量。
-浏览器并行加载清单并尝试解码一张内嵌的 10 位 4:4:4 AVIF。
-解码失败时，在 React 水合前将清单和预渲染图片中的 `/thumbnails/*.avif`、`/previews/*.avif` 切换到同名 WebP。
-首屏可能已经请求过 AVIF。
+静态页面先将相册图片地址放在 `data-gallery-url` 中，避免浏览器提前请求错误格式的预加载链接或图片。
+User-Agent 含 `ArkWeb/` 时直接使用 WebP，跳过 AVIF 探测。如果浏览器隐藏了这个标识，仍会像其他浏览器一样先在内存中解码一张 10 位 4:4:4 AVIF 测试图。
+选好格式后才开始请求缩略图和预览图。React 水合前用同一结果初始化照片清单。禁用 JavaScript 时，静态图片使用 WebP。
 原图、外部 URL 和普通 `pnpm build` 不受影响。
 
 正常构建会自动补齐 WebP。
@@ -274,7 +274,7 @@ node --import tsx scripts/cloudflare-build.ts --warm-webp
 2. 照片、编码参数和缓存均未变化时，日志应显示「实际需要处理 0 张」、WebP「生成并上传 0」和「上传 0 份图片缓存」。
    构建仍会扫描原图清单、回读校验缓存并生成静态站。
 3. 分别打开首页和照片详情页，确认缩略图和预览图均可显示。
-   用浏览器网络面板检查最终加载的格式。
+   在 ArkWeb 上用无痕窗口首次打开首页，再直接刷新照片详情页，确认慢速加载时也不会先显示破图。若可查看网络请求，筛选 `/thumbnails/` 和 `/previews/`，从第一条请求起就应只有 WebP。能解码测试图的非 ArkWeb 浏览器应只请求 AVIF。
    离线缓存测试命令为 `node --import tsx --test scripts/check-cloudflare-build.ts`。
 
 #### Cloudflare Pages（上游脚本）
