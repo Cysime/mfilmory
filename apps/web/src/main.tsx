@@ -9,6 +9,7 @@ import { RouterProvider } from 'react-router/dom'
 
 import { AppSkeleton } from './components/ui/app-skeleton'
 import { initClientI18n } from './i18n'
+import { applyWebp, needsWebp } from './lib/image-format'
 import { SSR_DEFAULT_LNG } from './lib/ssr'
 import { createAppRouter, createAppRoutes } from './router'
 
@@ -95,11 +96,15 @@ async function bootstrap() {
     void import('~/pages/(main)/photos/[photoId]/index')
   }
 
-  const [manifest] = await Promise.all([
+  const [manifest, fallback] = await Promise.all([
     resolveManifest(),
+    import.meta.env.VITE_MFILMORY_WEBP === '1' && needsWebp(),
     initClientI18n(ssrLng ? { ssrLng } : undefined),
     canHydrate ? resolveMatchedLazyRoutes(appRoutes) : Promise.resolve(),
   ])
+  if (fallback) {
+    applyWebp(rootEl, manifest?.data ?? [])
+  }
   photoLoader.init(manifest)
 
   const router = createAppRouter(appRoutes)

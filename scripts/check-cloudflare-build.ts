@@ -6,7 +6,10 @@ import path from 'node:path'
 import type { TestContext } from 'node:test'
 import { test } from 'node:test'
 
-import { buildWithCache, resolveCacheBucket } from './cloudflare-build.js'
+import sharp from 'sharp'
+
+import { applyWebp } from '../apps/web/src/lib/image-format.js'
+import { buildWithCache, prepareWebp, resolveCacheBucket } from './cloudflare-build.js'
 
 test('the cache bucket must be supplied separately from the source bucket', () => {
   for (const value of [undefined, '', '   ', 'originals', ' originals ', 'originals/cache']) {
@@ -96,4 +99,60 @@ test('a failed build or upload leaves the previous snapshot readable', async (t)
   await run(async (dir) => {
     assert.equal(await readFile(path.join(dir, 'public/previews/相册 1.avif'), 'utf8'), 'preview')
   })
+})
+
+test('WebP warmup reuses the AVIF snapshot and repairs only corrupt or changed derivatives', async (t) => {
+  const { run, objects, writes, store } = await fixture(t)
+  const image = (width: number) => sharp({ create: { width, height: 8, channels: 3, background: 'red' } })
+    .avif({ bitdepth: 10 })
+    .toBuffer()
+  await run(async (dir) => {
+    await writeFile(path.join(dir, 'public/thumbnails/相册 1.avif'), await image(8))
+    await writeFile(path.join(dir, 'public/previews/相册 1.avif'), await image(16))
+  })
+  const index = objects.get('index.json')!
+  const { assets } = JSON.parse(index.toString())
+  writes.length = 0
+  await prepareWebp({ assets }, store)
+  assert.equal(writes.length, 3)
+  assert.equal(writes.pop(), 'webp-v1/index.json')
+  const first = writes[0]!
+  const original = objects.get(first)!
+  assert.equal(objects.get('index.json'), index)
+  writes.length = 0
+  await run(async (dir) => {
+    await prepareWebp({ assets, dir }, store)
+    for (const [kind, width] of [['thumbnails', 8], ['previews', 16]] as const) {
+      const meta = await sharp(path.join(dir, 'public', kind, '相册 1.webp')).metadata()
+      assert.equal(meta.format, 'webp')
+      assert.equal(meta.width, width)
+    }
+    assert.deepEqual(writes, [])
+    objects.set(first, Buffer.from('corrupt'))
+    await prepareWebp({ assets, dir }, store)
+    assert.deepEqual(writes, [first])
+    assert.deepEqual(objects.get(first), original)
+    writes.length = 0
+    await writeFile(path.join(dir, 'public/previews/相册 1.avif'), await image(24))
+    await prepareWebp({ assets, dir }, store)
+    assert.equal(writes.length, 2)
+    assert.equal(writes[1], 'webp-v1/index.json')
+    assert.equal((await sharp(await readFile(path.join(dir, 'public/previews/相册 1.webp'))).metadata()).width, 24)
+  })
+})
+
+test('WebP selection updates local SSG images and manifest without rewriting originals', () => {
+  let src = '/thumbnails/1.avif?v=1'
+  const root = { querySelectorAll: () => [{
+    getAttribute: () => src,
+    setAttribute: (_name: string, value: string) => { src = value },
+  }] } as unknown as Element
+  const photos = [
+    { thumbnailUrl: src, previewUrl: '/previews/1.avif', originalUrl: '/photos/1.avif' },
+    { thumbnailUrl: 'https://other.example/thumbnails/2.avif', previewUrl: null },
+  ]
+  applyWebp(root, photos)
+  assert.equal(src, '/thumbnails/1.webp?v=1')
+  assert.deepEqual(photos[0], { thumbnailUrl: src, previewUrl: '/previews/1.webp', originalUrl: '/photos/1.avif' })
+  assert.equal(photos[1]?.thumbnailUrl, 'https://other.example/thumbnails/2.avif')
 })

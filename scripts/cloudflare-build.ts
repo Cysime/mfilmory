@@ -7,6 +7,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
+import sharp from 'sharp'
 import { z } from 'zod'
 
 import type { S3Config } from '../packages/builder/src/storage/interfaces.js'
@@ -160,8 +161,58 @@ export async function buildWithCache(dir: string, store: Store, build: () => Pro
   console.info(`[R2] ${data.length} 张照片，上传 ${uploads} 份图片缓存`)
 }
 
+// Independent of the Builder snapshot. Bump this directory when changing encoder settings.
+const webpPrefix = 'webp-v1/'
+const webpIndex = z.record(hash, hash)
+
+type WebpSource = { dir: string, assets: { id: string }[] } | { dir?: undefined, assets: Snapshot['assets'] }
+
+export async function prepareWebp(source: WebpSource, store: Store) {
+  const indexKey = `${webpPrefix}index.json`
+  const previous = await store.get(indexKey)
+  const cached = previous ? webpIndex.parse(JSON.parse(previous.toString())) : {}
+  const next: Record<string, string> = {}
+  let hits = 0
+  let generated = 0
+  let size = 0
+  const items: { id: string, hashes: Snapshot['assets'][number] | null }[] = source.dir === undefined
+    ? source.assets.map(entry => ({ id: entry.id, hashes: entry }))
+    : source.assets.map(entry => ({ id: entry.id, hashes: null }))
+  await parallel(items, async ({ id, hashes }) => {
+    for (const kind of media) {
+      const base = source.dir && path.join(source.dir, 'public', kind, id)
+      const local = base ? await readFile(`${base}.avif`) : null
+      const sourceHash = local ? digest(local) : hashes![kind]
+      const key = cached[sourceHash]
+      let bytes = key ? await store.get(`${webpPrefix}${key}.webp`) : null
+      if (bytes && digest(bytes) === key) {
+        hits++
+      }
+      else {
+        const avif = local ?? await store.get(`${sourceHash}.avif`)
+        if (!avif || digest(avif) !== sourceHash) {
+          throw new Error(`AVIF 缓存缺失或损坏，无法预热 ${kind}/${id}`)
+        }
+        bytes = await sharp(avif).webp({ quality: 90 }).toBuffer()
+        await store.put(`${webpPrefix}${digest(bytes)}.webp`, bytes)
+        generated++
+      }
+      next[sourceHash] = digest(bytes)
+      size += bytes.length
+      if (base) {
+        await writeFile(`${base}.webp`, bytes)
+      }
+    }
+  })
+  const index = Buffer.from(JSON.stringify(next, Object.keys(next).sort()))
+  if (!previous?.equals(index)) {
+    await store.put(indexKey, index)
+  }
+  console.info(`[WebP] 命中 ${hits}，生成并上传 ${generated}，总计 ${size} 字节`)
+}
+
 // Vite reads these paths directly. Keep local development data out of the CI build.
-async function buildWeb(dir: string) {
+async function buildWeb(dir: string, store: Store) {
   // Builder already removes obsolete thumbnails, but leaves deleted photos' previews behind.
   const { getPreviewFilename } = await import('../packages/builder/src/image/preview.js')
   const { data } = photos.parse(JSON.parse(await readFile(path.join(dir, manifest), 'utf8')))
@@ -172,6 +223,7 @@ async function buildWeb(dir: string) {
       await rm(path.join(previews, file))
     }
   }
+  await prepareWebp({ assets: data, dir }, store)
   const backupDir = await mkdtemp(`${dir}-backup-`)
   const undo: Array<() => Promise<void>> = []
   try {
@@ -193,7 +245,7 @@ async function buildWeb(dir: string) {
     }
     execFileSync('pnpm', ['--filter', '@afilmory/web', 'exec', 'vite', 'build'], {
       cwd: root,
-      env: { ...process.env, MFILMORY_WORKDIR: web },
+      env: { ...process.env, MFILMORY_WORKDIR: web, VITE_MFILMORY_WEBP: '1' },
       stdio: 'inherit',
     })
   }
@@ -246,7 +298,17 @@ async function main(dir: string) {
   }, `mfilmory/v1/${scope}/`)
   console.info(`[R2] 构建缓存桶 ${bucket}`)
 
-  // This entry point serves local AVIFs via Workers. No GitHub sync or source-bucket uploads.
+  if (process.argv.includes('--warm-webp')) {
+    const index = await store.get('index.json')
+    if (!index) {
+      throw new Error('需要已有的 R2 AVIF 缓存才能预热 WebP')
+    }
+    const { assets } = snapshot.parse(JSON.parse(index.toString()))
+    await prepareWebp({ assets }, store)
+    return
+  }
+
+  // No GitHub sync or source-bucket uploads.
   const excluded = new Set(['afilmory:github-repo-sync', 'afilmory:thumbnail-storage', 'afilmory:og-image'])
   const plugins = config.plugins?.filter(plugin => typeof plugin !== 'object' || !excluded.has(plugin.name ?? ''))
   const builder = new AfilmoryBuilder({ ...config, plugins })
@@ -261,7 +323,7 @@ async function main(dir: string) {
     if (!result.totalPhotos || failures || result.uploadFailedCount) {
       throw new Error(`照片处理不完整，保留旧缓存（共 ${result.totalPhotos} 张，失败 ${failures} 张）`)
     }
-    await buildWeb(dir)
+    await buildWeb(dir, store)
   })
 }
 

@@ -2,8 +2,9 @@
 
 **Afilmory 的纯静态 Web 前端 fork**：只保留「照片画廊 SPA + 照片处理流水线」，不带任何后端、SaaS、SSR 宿主或移动端。
 
-- 上游：<https://github.com/Afilmory/Afilmory>
-- 本 fork 的基线：`cdeada39`（upstream/main，2026-11-13 同步；上游自 `c392e065` 起的 40 个提交全是 iOS 端改动，`apps/web` / `packages` 零变化）
+- 直接上游为 [Enter-tainer/mfilmory](https://github.com/Enter-tainer/mfilmory)，原项目为 [Afilmory/Afilmory](https://github.com/Afilmory/Afilmory)。
+  日常同步以静态前端 fork 为准。
+- 生产站使用 [Cloudflare Workers Static Assets 与独立 R2 构建缓存](#cloudflare-workers-与独立-r2-构建缓存)，为无法解码 AVIF 的浏览器提供 WebP 缩略图和预览图。
 - 许可证：沿用上游 `LICENSE` —— **Attribution Network License (ANL) v1.0**：库/可复用模块为 MIT，应用（Project Code）为 AGPL-3.0-or-later **附加 §7 的 UI 署名要求**；本 fork 的修改同样按该许可发布
 - ⚠️ ANL §4.1 要求在交互界面的显眼位置（About / Footer / Settings 等）展示 `Powered by … — Source … — License: AGPL-3.0-or-later`。当前上游 SPA 源码里**没有**内建的署名位置（`git grep "Powered by" apps/web/src` 为空），公开部署前建议在 About/Footer 里补一处
 
@@ -49,7 +50,9 @@
 - `github-repo-sync.js`：把 manifest / 缩略图写回 GitHub 仓库
 - `og-image-storage/`：**分享图插件**。卡片就是照片本身（按原图比例、横边上限 1200 的 WebP，不裁切、**不画**黑底/站名/标题），文字交给分享平台原生渲染。每张照片页 `/photos/:id` 的 `og:image` / `twitter:image` / `og:title` / `og:description`（多行 `📸 / 📝 / 📅 / 🗺 / 📍` EXIF 明细）、`<title>` 和单行 `meta[name=description]` 已在构建期由 `ssg-prerender.ts` 调用 `photo-text.ts` 直接写进静态 `photos/<id>.html`，分享平台直接读这些静态 meta
   - 文案规则在 `packages/builder/src/plugins/og-image-storage/photo-text.ts`；照片直放（裁切/缩放）在 `photo-og.ts`
-  - 产物只有存储上的 `.afilmory/og-images/<id>.webp`；**站点没有 Cloudflare Pages Functions、没有 `_routes.json`、没有 `functions/` 目录**（分享弹窗的预览/下载直接用运行时 manifest 里的 `previewUrl`）
+  - 启用该插件时会上传 `.afilmory/og-images/<id>.webp`。
+    Workers 构建禁用该插件，静态分享元数据依次取 `ogImageUrl`、`previewUrl`、`thumbnailUrl`，浏览器端的 WebP 切换不会改写这些标签。
+  - **站点没有 Cloudflare Pages Functions、没有 `_routes.json`、没有 `functions/` 目录**（分享弹窗的预览/下载直接用运行时 manifest 里的 `previewUrl`）
   - 卡片长什么样（旧卡片 vs 照片直放、三端原生渲染、不同构图、首页卡片）：`docs/og/photo-straight-cards.webp`
 
 **3. 根级本地 ESLint 插件** — `plugins/eslint/`（i18n JSON 校验、no-debug、package.json 校验、递归排序），由 `eslint.config.mjs` 加载。
@@ -61,9 +64,13 @@
 - `be/` —— SaaS 后端（Hono API、dashboard、Drizzle DB、Redis、task-queue、OAuth gateway）
 - `apps/ssr` —— Next.js SSR 宿主（服务端注入 manifest、动态 OG/SEO、自己的 drizzle 库）
 - `apps/mobile` —— 原生 Swift/UIKit iOS App
-- `apps/site` / `apps/docs` / `apps/landing` / `apps/promo` —— Astro 官网、文档站、推广页
-- `docs/`、`.specstory/`、Dockerfile / docker-compose、以及只服务上述部分的 CI workflow
-- 依赖后端才有意义的能力（登录、点赞/评论、后台管理）不是运行时降级，而是**直接删掉了**：`apps/web` 里不再有会话 provider、评论/Reaction、登录入口，也没有 `@tanstack/react-query` / `@afilmory/sdk` / `swr` / `immer` 依赖（TECH-90，入口 JS brotli −14.6 KB）。分享弹窗保留（复制链接 / 系统分享 / 下载原图与预览图）。
+- `apps/site` / `apps/sites` / `apps/docs` / `apps/landing` / `apps/promo` —— Astro 官网、文档站、推广页
+- 后台语言包、原项目专用文档、`.specstory/`、Dockerfile、Docker Compose 和仅服务上述模块的 CI。
+  保留本 fork 的 `docs/image-quality/`、`docs/og/`、`docs/perf/` 与静态站构建检查。
+- `packages/renderer`、`packages/builder/assets/og` 里的旧卡片字体、Pages Functions、`_routes.json` 和分享图中间件。
+  保留构建期静态分享元数据。
+- 已删除登录、会话、点赞、评论、追踪、后台管理和计费功能：`apps/web` 里不再有会话 provider、评论/Reaction、登录入口，也没有 `@tanstack/react-query` / `@afilmory/sdk` / `swr` / `immer` 依赖（TECH-90，入口 JS brotli −14.6 KB）。
+  分享弹窗保留（复制链接 / 系统分享 / 下载原图与预览图）。
 
 ## 快速开始
 
@@ -127,20 +134,25 @@ pnpm build            # 把 manifest 外置成 photos-manifest.<hash>.json，产
 | --- | --- | --- | --- |
 | 缩略图（网格，`500px` 宽） | **AVIF 10-bit** | `quality: 70`, `effort: 6`, `bitdepth: 10` | 网格一格最多显示 500 物理像素（手机 150 CSS@3x、iPad/Mac 250 CSS@2x、4K@100% 472px），所以 500 正好。实测 SSIMULACRA2 83.5 vs 旧 600px JPEG q100 的 85.6（98% 观感），体积 32KB vs 248KB |
 | 占位图（阅览器，长边 `2560`） | **AVIF 10-bit** | `quality: 45`, `effort: 6`, `bitdepth: 10` | 点开大图时先显示它，原图下完无缝替换。4K 全屏实测 S2 27.3 / XPSNR 37.8 / SSIM 0.80，旧 600px JPEG q100 占位只有 −16.1 / 33.9 / 0.70，而体积还小 17%。按**长边**而非宽度缩放，竖图不会白付 1.5 倍像素 |
-| OG 卡（分享图） | **WebP** | `quality: 88` | 按原图比例、**横边上限 1200**（>1200 缩、≤1200 不放大、不裁切），**无底色无文字**；站点级是独立的 1200×630 横幅（从近期横向照片里挑一张）。PNG 时代 421KB → WebP ~30–180KB。**OG 永远不要用 AVIF**：跨平台实测只有 Facebook 支持 |
+| Workers 备用缩略图和预览图 | **WebP** | `quality: 90` | 由对应 AVIF 转码，尺寸一致。浏览器无法解码测试图时使用，原图保持不变。 |
+| OG 卡（启用分享图插件时） | **WebP** | `quality: 88` | 按原图比例、**横边上限 1200**（>1200 缩、≤1200 不放大、不裁切），**无底色无文字**；站点级是独立的 1200×630 横幅（从近期横向照片里挑一张）。PNG 时代 421KB → WebP ~30–180KB。**OG 永远不要用 AVIF**：跨平台实测只有 Facebook 支持 |
 
 编码器是 sharp（libvips 8.18.7 → libheif 1.23.5 → libaom 3.15.1）。`effort` 是 libaom 速度档（0–9），6 比默认 4 慢但同质量更小。**产物文件名不含编码参数**（`<photoId>.avif`），所以「参数变了要不要重编」完全靠 `apps/web/src/data/.cache/asset-signatures.json` 里的签名：入口门禁（`filterTaskImages`）和编码函数都以它为准，只看「文件在不在」是不够的。
 
 - **10-bit（Main10）而不是 8-bit**：源图本身是 8-bit，10-bit 不会凭空多出信息，但 libaom 的高位深量化步进更细。8 张样图按**各自当前的 SSIMULACRA2** 逐图对齐后，**8 张全部变小**：占位图几何平均 −2.9%（单张 −0.6% ~ −7.1%）、缩略图 −4.4%（−1.5% ~ −9.4%）；换成**等字节**看，同一批图 10-bit 平均高 +0.64 / +0.70 分 SSIMULACRA2（两个尺寸档 `8/8` 全为正），说明不是「q 映射变宽了」而是真的 RD 改善。代价是编码慢约 10–15%（占位图 1.77s → 2.04s/张）。
-- **带 alpha 的源图回退 8-bit**（`image/avif-bitdepth.ts`）。Safari 对「10-bit + alpha」的 AVIF 有过不渲染的报告（WebKit #245669，转 Apple radar 后无公开结论）；本站现有 369 张都是 JPEG，不受影响，但 builder 也收 PNG/WebP/TIFF/BMP，所以按 `hasAlpha` 回落，签名仍只记录策略（`...b10.avif`）。
+- **带 alpha 的源图回退 8-bit**（`image/avif-bitdepth.ts`）。
+  Safari 对「10-bit + alpha」的 AVIF 有过不渲染的报告（WebKit #245669，转 Apple radar 后无公开结论）；Builder 支持 PNG/WebP/TIFF/BMP，按 `hasAlpha` 回落，签名仍只记录策略（`...b10.avif`）。
 - 同一轮对照扫掉的替代方案（口径：逐图对齐到当前 SSIMULACRA2 后比字节，n 为能匹配上的张数）：SVT-AV1 最好的 preset 10 也要 **+46.5%**（n=6）、rav1e speed 8/10 **+30.5% / +46.3%**（n=8）、WebP effort 6 **+63.7%**（n=6）、ffmpeg libaom `tune=ssim` **+34.9%**（n=6）。`effort` 继续加到 7/8 只再省 1.4%，时间却 +50~67%，不值。
 - **色度子采样不要动**：sharp 的 AVIF 默认是 **4:4:4**（不是 4:2:0）。显式设 `4:2:0` 在同 q 下确实少 4~6%，但按同画质对齐后反而**更费**（占位图 +1.9%），所以维持默认。
-- 兼容性：AVIF 本身要求 Chrome 85+ / Firefox 93+ / Safari 16.4+（caniuse；Safari 16.1–16.3 只是 partial）。**10-bit（Main10）没有逐版本的门槛数据**，本次只在 Chromium 实测可解码渲染，Safari/iOS **没有真机验证**——上线前应该拿一台 iPhone 看一眼。
+- **浏览器兼容性**。
+  在 HarmonyOS 7 的 ArkWeb 7.0.0.117 上，实测 8 位和 10 位 AVIF 的 4:2:0、4:4:4 样本均无法显示，WebP 和 JPEG 正常。
+  Workers 构建按实际解码结果选图，不依赖系统名称或浏览器版本。
 - 缩略图文件名/扩展名统一由 `packages/builder/src/image/thumbnail.ts` 的 `getThumbnailFilename()` 提供，不要再硬编码 `.jpg`（上游 #259 就是这么坏的）。
 - **换参数（含位深/质量/尺寸）**：`image/media-format.ts` 的 `MEDIA_FORMAT_VERSION` 由 `THUMBNAIL_*` / `PREVIEW_*` 拼成，构建成功后会写到 `apps/web/src/data/.cache/media-format-version`。标记失配时入口门禁会把全部照片重新排队，所以改参数不需要再额外加 `--force-*`（这是 10-bit 这次补上的漏洞：在此之前只看「文件在不在」，换参数会静默复用旧产物）。`--force-thumbnails` 依然可用于强制刷一遍；**别用 `--force-manifest` 刷参数**——它只让照片进队列，缩略图仍会在 `data-processors` 的快路径被判为可复用，结果是占位图换了、缩略图没换的混合状态。
 - `--dry-run` 不落盘，也不再写产物签名；否则下次构建会以为磁盘上已经是新参数的产物而永久跳过。
 - **同名覆盖 + CDN**：位深变了但文件名没变，所以这次是**原地覆盖**：manifest 逐字节不变，`pnpm cleanup:assets` 也不会删任何东西（它按扩展名判定旧格式）。想让用户真的拿到新字节，必须去 CDN 刷新 `.afilmory/thumbnails/*` 与 `.afilmory/previews/*`（浏览器侧还有 `max-age=86400`）。
-- **验证位深只能读容器**：`thumbnailUrl`/`previewUrl` 的 HTTP 头一律是 `image/avif`，位深在 AVIF 的 `pixi` 盒（或 `av1C` 的 `high_bitdepth` 位）里。抽样时对每个 URL 额外带一个 query 命中回源（实测带 query 会 `EO-Cache-Status: MISS`，与下面「忽略 query string」的旧记录不一致，规则可能已经改过），再解析前若干字节，才能区分「源站换了」和「CDN 还在发旧字节」。
+- **验证位深只能读容器**：`thumbnailUrl`/`previewUrl` 对应的 AVIF 文件使用 `image/avif`，WebP 备用文件使用 `image/webp`，位深在 AVIF 的 `pixi` 盒（或 `av1C` 的 `high_bitdepth` 位）里。
+  抽样时对每个 URL 额外带一个 query 命中回源（实测带 query 会 `EO-Cache-Status: MISS`，与下面「忽略 query string」的旧记录不一致，规则可能已经改过），再解析前若干字节，才能区分「源站换了」和「CDN 还在发旧字节」。
 - 远端存储里的旧格式对象**不会**自动删（`thumbnail-storage` 把自己的前缀排除在扫描外）：用 `pnpm cleanup:assets` 统计，`-- --delete` 清缩略图，其他目录加 `--directory=.afilmory/og-images --keep=webp`。**先确认线上 manifest 已经不引用旧格式再删**。
 - 缩略图 / 占位图 / OG 卡上传时会带 `Cache-Control: public, max-age=86400, stale-while-revalidate=604800`
   （`packages/builder/src/plugins/thumbnail-storage/shared.ts` 的 `MEDIA_CACHE_CONTROL`）。
@@ -234,7 +246,36 @@ Workers Builds 使用仓库根目录，Node 24 和项目指定的 pnpm。安装�
 - 在 Workers 构建变量和本地 `.env` 中设置 `S3_CACHE_BUCKET_NAME`，填写独立的私有 R2 缓存桶名。该变量没有默认值，仅此构建入口必填。留空或与 `S3_BUCKET_NAME` 相同时，脚本会在访问 R2 前停止。
 - 脚本使用 Builder 的 S3 客户端。每次在独立临时目录中恢复缓存并扫描原图桶，跳过未变照片。它禁用 GitHub 同步及缩略图、OG 图上传插件。原图只按需从源桶读取，不重复存入缓存桶。Vite 构建期间临时使用 `apps/web` 下的清单和图片目录，结束后还原，请勿在同一工作目录并行运行其他构建或开发服务器。
 - `${S3_CACHE_BUCKET_NAME}/mfilmory/v1/<来源标识>/` 下用内容摘要命名 AVIF 对象。`index.json` 包含完整照片清单、编码签名、格式版本和图片索引。首次运行会填充缓存，之后仅上传变化的内容。两种图片任一缺失或校验失败时重建该照片。构建成功、图片全部写入后才更新索引。失败时保留旧索引。旧版图片对象不会自动删除。
-- 通过日志中的「实际需要处理」和「上传 … 份图片缓存」检查命中情况。离线测试用 `node --import tsx --test scripts/check-cloudflare-build.ts`。
+
+##### WebP 兼容与缓存预热
+
+构建脚本自动向 Vite 传入 `VITE_MFILMORY_WEBP=1`，无需在后台或 `.env` 增加变量。
+浏览器并行加载清单并尝试解码一张内嵌的 10 位 4:4:4 AVIF。
+解码失败时，在 React 水合前将清单和预渲染图片中的 `/thumbnails/*.avif`、`/previews/*.avif` 切换到同名 WebP。
+首屏可能已经请求过 AVIF。
+原图、外部 URL 和普通 `pnpm build` 不受影响。
+
+正常构建会自动补齐 WebP。
+若 R2 已有完整的 AVIF 缓存，可在首次发布前用本地机器完成转码和上传，缩短云端构建时间。
+
+```bash
+node --import tsx scripts/cloudflare-build.ts --warm-webp
+```
+
+该命令只读写缓存桶，不扫描原图桶、不构建站点、不部署。
+相同来源前缀下的 `webp-v1/index.json` 将 AVIF 内容摘要映射到 WebP 内容摘要。
+单个 WebP 缺失或校验失败时，只需从对应 AVIF 重建。
+若 AVIF 缓存尚未建立或已损坏，先运行完整的 Workers 构建命令。
+
+##### 日常更新与验证
+
+1. 上传或删除原图后，在 Cloudflare 后台手动触发 `mfilmory` 的新构建。
+   单独预热缓存不会更新线上照片清单。
+2. 照片、编码参数和缓存均未变化时，日志应显示「实际需要处理 0 张」、WebP「生成并上传 0」和「上传 0 份图片缓存」。
+   构建仍会扫描原图清单、回读校验缓存并生成静态站。
+3. 分别打开首页和照片详情页，确认缩略图和预览图均可显示。
+   用浏览器网络面板检查最终加载的格式。
+   离线缓存测试命令为 `node --import tsx --test scripts/check-cloudflare-build.ts`。
 
 #### Cloudflare Pages（上游脚本）
 
@@ -283,11 +324,46 @@ pnpx wrangler pages deploy apps/web/dist --project-name mgt-afilmory --branch ma
 
 ## 与上游同步
 
+本仓库在静态前端 fork 上增加了 Workers 部署、独立 R2 缓存和 WebP 兼容。
+日常先检查直接上游，再从原项目补充尚未移植的修复。
+
+| 远端       | 仓库                                                              | 用途                                |
+| ---------- | ----------------------------------------------------------------- | ----------------------------------- |
+| `origin`   | [Cysime/mfilmory](https://github.com/Cysime/mfilmory)             | 本站代码，`main` 跟踪 `origin/main` |
+| `upstream` | [Enter-tainer/mfilmory](https://github.com/Enter-tainer/mfilmory) | 静态前端的直接上游，优先同步        |
+| `afilmory` | [Afilmory/Afilmory](https://github.com/Afilmory/Afilmory)         | 原项目，仅选择性移植独立改动        |
+
+### 配置和检查远端
+
+远端配置只保存在本地。
+新克隆后先运行 `git remote -v`，只添加缺少的远端。
+若旧配置把 `upstream` 指向原项目，先核实地址，在 `afilmory` 尚不存在时用 `git remote rename upstream afilmory` 保留原有跟踪引用，再添加直接上游。
+
 ```bash
-git remote add upstream https://github.com/Afilmory/afilmory
-git fetch upstream
-# 因为后端/SSR/移动端已删除，不要直接 merge；按需 git cherry-pick <sha>
+git remote add upstream https://github.com/Enter-tainer/mfilmory.git
+git remote add afilmory https://github.com/Afilmory/Afilmory.git
 ```
 
-上游的 `apps/web` 改动通常可以 cherry-pick；涉及 `be/`、`apps/ssr`、`apps/mobile` 的提交需要手工裁剪。
+以下命令只抓取和比较提交，不会合并到当前分支。
 
+```bash
+git fetch --no-tags upstream main
+git fetch --no-tags afilmory main
+git log --oneline HEAD..upstream/main
+git diff --stat HEAD...upstream/main
+git log --oneline HEAD..afilmory/main -- apps/web packages locales/app scripts
+```
+
+### 选择和验证改动
+
+1. **先看直接上游。** 在独立分支审查变更，确认符合静态站范围后再合并或挑选。
+   通过 `git cherry -v HEAD upstream/main` 检查等价补丁。
+   人工移植、拆分或压缩过的提交还要对照实现和测试。
+2. **禁止整仓合并或变基到 `afilmory/main`。** 查看候选提交的完整 `git show --stat <sha>` 和补丁。
+   仅对范围独立、依赖完整的提交使用 `git cherry-pick -x <sha>`。
+   跨模块改动只移植所需代码和测试，在提交说明中记录来源。
+3. **禁止恢复[已删除模块](#去掉了什么)。** 检查所有新增文件和依赖，包括 Git 自动合并的内容。
+   不要用上游目录覆盖本站配置、锁文件、部署脚本、许可证或查看器实现。
+   保留前端分享功能和仓库内独立的 `packages/sdk`，不要重新让 `apps/web` 依赖它。
+4. **合入前验证。** 按 [AGENTS.md 的合并检查清单](AGENTS.md#合并上游时的检查清单) 检查静态构建、R2 缓存、AVIF/WebP、查看器和首屏水合。
+   同步与发布分开进行。
